@@ -1,4 +1,5 @@
 secrets.yaml
+.env.local
 .esphome/
 __pycache__/
 *.pyc

@@ -1,0 +1,741 @@
+esphome:
+  name: pocuter-one
+  friendly_name: Pocuter One
+  includes:
+    - <esp_wifi.h>
+  on_boot:
+    - priority: 700
+      then:
+        - switch.turn_on: oled_power
+    - priority: -100
+      then:
+        - lambda: |-
+            id(boot_done) = true;
+            id(oled_display).set_brightness(id(eco_mode).state ? 0.35f : 1.0f);
+            id(oled_display).update();
+
+esp32:
+  board: esp32-c3-devkitm-1
+  cpu_frequency: 80MHZ
+  flash_mode: dio
+  framework:
+    type: esp-idf
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+wifi:
+  on_connect:
+    - lambda: |-
+        if (id(eco_mode).state) {
+          esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+          esp_wifi_set_max_tx_power(56);
+        } else {
+          esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+          esp_wifi_set_max_tx_power(80);
+        }
+captive_portal:
+
+web_server:
+  port: 80
+  version: 3
+
+globals:
+  - id: claude_frame
+    type: int
+    restore_value: no
+    initial_value: "0"
+  - id: meeting_alerted
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: last_watch_min
+    type: int
+    restore_value: no
+    initial_value: "-1"
+  - id: eco_tick
+    type: int
+    restore_value: no
+    initial_value: "0"
+  - id: boot_done
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+script:
+  - id: claude_timeout
+    mode: restart
+    then:
+      - delay: 5min
+      - switch.turn_off: claude_working
+
+  - id: agy_timeout
+    mode: restart
+    then:
+      - delay: 5min
+      - switch.turn_off: agy_working
+
+  - id: show_usage_then_watch
+    mode: restart
+    then:
+      - display.page.show: page_usage
+      - component.update: oled_display
+      - delay: 8s
+      - display.page.show: page_watch
+      - lambda: |-
+          id(last_watch_min) = -1;
+          id(oled_display).update();
+
+  - id: meeting_alert
+    mode: restart
+    then:
+      - light.turn_on:
+          id: status_led
+          red: 100%
+          green: 50%
+          blue: 0%
+          brightness: 60%
+          effect: "Pulse"
+      - if:
+          condition:
+            and:
+              - switch.is_off: claude_working
+              - switch.is_off: agy_working
+          then:
+            - switch.turn_on: oled_power
+            - display.page.show: page_meeting
+            - component.update: oled_display
+            - delay: 10s
+            - display.page.show: page_watch
+            - lambda: |-
+                id(last_watch_min) = -1;
+                id(oled_display).update();
+          else:
+            - delay: 5s
+      - light.turn_off: status_led
+
+interval:
+  - interval: 250ms
+    then:
+      - if:
+          condition:
+            or:
+              - switch.is_on: claude_working
+              - switch.is_on: agy_working
+          then:
+            - lambda: |-
+                id(eco_tick)++;
+                if (id(eco_mode).state && (id(eco_tick) % 2 != 0)) return;
+                id(claude_frame)++;
+                id(oled_display).update();
+
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            and:
+              - switch.is_off: claude_working
+              - switch.is_off: agy_working
+          then:
+            - lambda: |-
+                if (!id(eco_mode).state) {
+                  id(oled_display).update();
+                  return;
+                }
+                auto *page = id(oled_display).get_active_page();
+                if (page == id(page_watch)) {
+                  auto now = id(ha_time).now();
+                  int m = now.is_valid() ? now.minute : -2;
+                  if (m != id(last_watch_min)) {
+                    id(last_watch_min) = m;
+                    id(oled_display).update();
+                  }
+                } else {
+                  static int sec = 0;
+                  if (++sec >= 5) {
+                    sec = 0;
+                    id(oled_display).update();
+                  }
+                }
+
+external_components:
+  - source: github://thetoaster/pocuter-esphome@main
+    components: [ aw9523 ]
+  
+i2c:
+  id: main_i2c
+  sda: 8
+  scl: 9
+  scan: false
+
+aw9523:
+  id: aw9523_hub
+  address: 0x5b
+  i2c_id: main_i2c
+
+spi:
+  clk_pin: 5
+  mosi_pin: 6
+  miso_pin: 10
+
+sensor:
+  - platform: adc
+    pin: 1
+    name: "Ambient Light"
+    id: ambient_light
+    attenuation: auto
+    update_interval: 5s
+
+  - platform: adc
+    pin: 2
+    name: "Battery Voltage"
+    id: battery_voltage
+    attenuation: auto
+    update_interval: 15s
+    filters:
+      - multiply: 2.0
+
+  - platform: copy
+    source_id: battery_voltage
+    name: "Battery Level"
+    id: battery_percent
+    unit_of_measurement: "%"
+    device_class: battery
+    filters:
+      - calibrate_linear:
+          - 3.3 -> 0.0
+          - 4.2 -> 100.0
+      - clamp:
+          min_value: 0
+          max_value: 100
+
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    id: wifi_dbm
+    update_interval: 60s
+
+  - platform: internal_temperature
+    name: "Chip Temperature"
+    id: chip_temp
+    update_interval: 30s
+
+# Optional: create an input_text.pocuter_status helper in Home Assistant
+# to push live messages to the screen
+text_sensor:
+  - platform: homeassistant
+    id: ha_status_text
+    entity_id: input_text.pocuter_status
+    internal: true
+
+time:
+  - platform: homeassistant
+    id: ha_time
+
+switch:
+  - platform: gpio
+    id: oled_power
+    name: "Display Power"
+    restore_mode: ALWAYS_ON
+    pin:
+      aw9523: aw9523_hub
+      number: 2
+
+  - platform: template
+    id: eco_mode
+    name: "Eco Mode"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    turn_on_action:
+      - lambda: |-
+          if (!id(boot_done)) return;
+          id(oled_display).set_brightness(0.35f);
+          esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+          esp_wifi_set_max_tx_power(56);
+          id(last_watch_min) = -1;
+          id(oled_display).update();
+    turn_off_action:
+      - lambda: |-
+          if (!id(boot_done)) return;
+          id(oled_display).set_brightness(1.0f);
+          esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+          esp_wifi_set_max_tx_power(80);
+          id(last_watch_min) = -1;
+          id(oled_display).update();
+
+  - platform: template
+    id: claude_working
+    name: "Claude Working"
+    optimistic: true
+    turn_on_action:
+      - script.stop: show_usage_then_watch
+      - switch.turn_on: oled_power
+      - display.page.show: page_claude
+      - script.execute: claude_timeout
+    turn_off_action:
+      - script.stop: claude_timeout
+      - if:
+          condition:
+            switch.is_on: agy_working
+          then:
+            - display.page.show: page_agy
+          else:
+            - script.execute: show_usage_then_watch
+
+  - platform: template
+    id: agy_working
+    name: "AGY Working"
+    optimistic: true
+    turn_on_action:
+      - script.stop: show_usage_then_watch
+      - switch.turn_on: oled_power
+      - display.page.show: page_agy
+      - script.execute: agy_timeout
+    turn_off_action:
+      - script.stop: agy_timeout
+      - if:
+          condition:
+            switch.is_on: claude_working
+          then:
+            - display.page.show: page_claude
+          else:
+            - script.execute: show_usage_then_watch
+
+number:
+  - platform: template
+    id: session_usage
+    name: "Session Usage"
+    min_value: -1
+    max_value: 100
+    step: 1
+    initial_value: -1
+    optimistic: true
+
+  - platform: template
+    id: weekly_usage
+    name: "Weekly Usage"
+    min_value: -1
+    max_value: 100
+    step: 1
+    initial_value: -1
+    optimistic: true
+
+  - platform: template
+    id: meeting_mins
+    name: "Meeting Mins"
+    min_value: -1
+    max_value: 1440
+    step: 1
+    initial_value: -1
+    optimistic: true
+    set_action:
+      - lambda: |-
+          if (x >= 0 && x <= 2) {
+            if (!id(meeting_alerted)) {
+              id(meeting_alerted) = true;
+              id(meeting_alert).execute();
+            }
+          } else {
+            id(meeting_alerted) = false;
+          }
+          id(oled_display).update();
+
+text:
+  - platform: template
+    id: next_meeting
+    name: "Next Meeting"
+    mode: text
+    optimistic: true
+    initial_value: ""
+
+  - platform: template
+    id: next_meeting_time
+    name: "Next Meeting Time"
+    mode: text
+    optimistic: true
+    initial_value: ""
+
+  - platform: template
+    id: usage_label
+    name: "Usage Label"
+    mode: text
+    optimistic: true
+    initial_value: "USAGE"
+  - platform: template
+    id: claude_status
+    name: "Claude Status"
+    mode: text
+    optimistic: true
+    initial_value: "Thinking"
+    set_action:
+      - if:
+          condition:
+            lambda: "return !x.empty();"
+          then:
+            - switch.turn_on: claude_working
+            - script.execute: claude_timeout
+          else:
+            - switch.turn_off: claude_working
+
+  - platform: template
+    id: agy_status
+    name: "AGY Status"
+    mode: text
+    optimistic: true
+    initial_value: "Thinking"
+    set_action:
+      - if:
+          condition:
+            lambda: "return !x.empty();"
+          then:
+            - switch.turn_on: agy_working
+            - script.execute: agy_timeout
+          else:
+            - switch.turn_off: agy_working
+
+output:
+  - platform: slow_pwm
+    id: led_red_out
+    period: 100ms
+    pin:
+      aw9523: aw9523_hub
+      number: 10
+      inverted: true
+
+  - platform: slow_pwm
+    id: led_green_out
+    period: 100ms
+    pin:
+      aw9523: aw9523_hub
+      number: 11
+      inverted: true
+
+  - platform: slow_pwm
+    id: led_blue_out
+    period: 100ms
+    pin:
+      aw9523: aw9523_hub
+      number: 0
+      inverted: true
+
+light:
+  - platform: rgb
+    name: "Status LED"
+    id: status_led
+    red: led_red_out
+    green: led_green_out
+    blue: led_blue_out
+    default_transition_length: 0s
+    effects:
+      - pulse:
+          name: "Pulse"
+          transition_length: 0.5s
+          update_interval: 0.5s
+
+binary_sensor:
+  - platform: gpio
+    name: "Button 1"
+    pin:
+      aw9523: aw9523_hub
+      number: 6
+      inverted: true
+      mode:
+        input: true
+    on_press:
+      - script.stop: show_usage_then_watch
+      - display.page.show_previous: oled_display
+      - component.update: oled_display
+
+  - platform: gpio
+    name: "Button 2"
+    pin:
+      aw9523: aw9523_hub
+      number: 5
+      inverted: true
+      mode:
+        input: true
+    on_press:
+      - script.stop: show_usage_then_watch
+      - display.page.show_next: oled_display
+      - component.update: oled_display
+
+  - platform: gpio
+    name: "Button 3"
+    pin:
+      aw9523: aw9523_hub
+      number: 1
+      inverted: true
+      mode:
+        input: true
+    on_press:
+      - switch.toggle: oled_power
+
+color:
+  - id: c_white
+    red: 100%
+    green: 100%
+    blue: 100%
+  - id: c_cyan
+    red: 0%
+    green: 90%
+    blue: 100%
+  - id: c_green
+    red: 10%
+    green: 95%
+    blue: 35%
+  - id: c_amber
+    red: 100%
+    green: 65%
+    blue: 0%
+  - id: c_claude
+    red: 85%
+    green: 47%
+    blue: 34%
+  - id: c_claude_hi
+    red: 100%
+    green: 72%
+    blue: 55%
+  - id: c_claude_dim
+    red: 45%
+    green: 22%
+    blue: 15%
+  - id: c_agy_blue
+    red: 25%
+    green: 55%
+    blue: 100%
+  - id: c_agy_purple
+    red: 65%
+    green: 30%
+    blue: 100%
+  - id: c_dim
+    red: 25%
+    green: 25%
+    blue: 30%
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_small
+    size: 11
+  - file: "gfonts://Roboto"
+    id: font_medium
+    size: 15
+  - file: "gfonts://Roboto@700"
+    id: font_clock
+    size: 28
+    glyphs: "0123456789:-"
+
+display:
+  - platform: ssd1331_spi
+    id: oled_display
+    reset_pin:
+      aw9523: aw9523_hub
+      number: 12
+    cs_pin:
+      aw9523: aw9523_hub
+      number: 7
+    dc_pin:
+      aw9523: aw9523_hub
+      number: 13
+    update_interval: never
+    pages:
+      - id: page_watch
+        lambda: |-
+          auto now = id(ha_time).now();
+          int mm = std::isnan(id(meeting_mins).state) ? -1 : (int) lroundf(id(meeting_mins).state);
+          auto mt = id(next_meeting).state;
+          auto mtime = id(next_meeting_time).state;
+          bool eco = id(eco_mode).state;
+          if (now.is_valid()) {
+            it.strftime(2, 1, id(font_small), id(c_cyan), "%a %d %b", now);
+            it.strftime(48, 30, id(font_clock), id(c_white), TextAlign::CENTER, "%H:%M", now);
+            if (mm >= 0 && mm <= 60 && !mt.empty()) {
+              auto mcol = (mm <= 5) ? id(c_claude_hi) : (mm <= 15 ? id(c_amber) : id(c_cyan));
+              std::string short_t = mt.substr(0, 10);
+              if (mm == 0) {
+                it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "NOW %s", short_t.c_str());
+              } else if (mm <= 15) {
+                it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "%dm %s", mm, short_t.c_str());
+              } else {
+                it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "%s %s", mtime.c_str(), short_t.c_str());
+              }
+              if (!eco) {
+                it.filled_rectangle(0, 62, (now.second + 1) * 96 / 60, 2, mcol);
+              }
+            } else if (eco) {
+              it.print(48, 50, id(font_small), id(c_dim), TextAlign::TOP_CENTER, "ECO");
+            } else {
+              it.strftime(48, 49, id(font_small), id(c_amber), TextAlign::TOP_CENTER, ":%S", now);
+              it.filled_rectangle(0, 62, (now.second + 1) * 96 / 60, 2, id(c_cyan));
+            }
+          } else {
+            it.print(48, 32, id(font_clock), id(c_white), TextAlign::CENTER, "--:--");
+            it.print(48, 49, id(font_small), id(c_amber), TextAlign::TOP_CENTER, "Syncing...");
+          }
+          if (!std::isnan(id(battery_percent).state)) {
+            auto bat_color = id(battery_percent).state < 25.0f ? id(c_amber) : id(c_green);
+            it.printf(94, 1, id(font_small), bat_color, TextAlign::TOP_RIGHT, "%.0f%%", id(battery_percent).state);
+          }
+
+      - id: page_claude
+        lambda: |-
+          const int cx = 48;
+          const int cy = 22;
+          const int f = id(claude_frame);
+          const float base = f * 0.22f;
+          const float pulse = 0.85f + 0.25f * sinf(f * 0.4f);
+
+          for (int i = 0; i < 8; i++) {
+            float a = base + i * 0.785398f;
+            float r = ((i % 2 == 0) ? 14.0f : 9.0f) * pulse;
+            int x1 = cx + (int) lroundf(cosf(a) * 3.0f);
+            int y1 = cy + (int) lroundf(sinf(a) * 3.0f);
+            int x2 = cx + (int) lroundf(cosf(a) * r);
+            int y2 = cy + (int) lroundf(sinf(a) * r);
+            auto col = (i % 2 == 0) ? id(c_claude_hi) : id(c_claude);
+            it.line(x1, y1, x2, y2, col);
+          }
+          it.filled_circle(cx, cy, 4, id(c_claude_hi));
+          it.circle(cx, cy, 17 + (f % 3), id(c_claude_dim));
+
+          const char *dots[] = {"", ".", "..", "..."};
+          auto status = id(claude_status).state;
+          if (status.empty()) status = "Working";
+          const char *suffix = status.length() <= 13 ? dots[f % 4] : "";
+          it.printf(48, 44, id(font_small), id(c_claude_hi), TextAlign::TOP_CENTER, "%s%s", status.c_str(), suffix);
+
+          int bar_x = (f * 6) % 96;
+          it.filled_rectangle(bar_x, 62, 24, 2, id(c_claude));
+          if (bar_x + 24 > 96) {
+            it.filled_rectangle(0, 62, (bar_x + 24) - 96, 2, id(c_claude));
+          }
+
+      - id: page_agy
+        lambda: |-
+          const int cx = 48;
+          const int f = id(claude_frame);
+          const int cy = 22 + (int) lroundf(sinf(f * 0.45f) * 3.0f);
+          const float pulse = 0.85f + 0.25f * sinf(f * 0.5f);
+          const int r_long = (int) lroundf(12.0f * pulse);
+          const int r_mid = (int) lroundf(4.0f * pulse);
+
+          it.line(cx, cy - r_long, cx + r_mid, cy - r_mid, id(c_cyan));
+          it.line(cx + r_mid, cy - r_mid, cx + r_long, cy, id(c_agy_blue));
+          it.line(cx + r_long, cy, cx + r_mid, cy + r_mid, id(c_agy_purple));
+          it.line(cx + r_mid, cy + r_mid, cx, cy + r_long, id(c_agy_blue));
+          it.line(cx, cy + r_long, cx - r_mid, cy + r_mid, id(c_cyan));
+          it.line(cx - r_mid, cy + r_mid, cx - r_long, cy, id(c_agy_blue));
+          it.line(cx - r_long, cy, cx - r_mid, cy - r_mid, id(c_agy_purple));
+          it.line(cx - r_mid, cy - r_mid, cx, cy - r_long, id(c_cyan));
+          it.filled_circle(cx, cy, 3, id(c_white));
+
+          for (int i = 0; i < 3; i++) {
+            float a = f * 0.35f + i * 2.094f;
+            int ox = cx + (int) lroundf(cosf(a) * 18.0f);
+            int oy = 22 + (int) lroundf(sinf(a) * 8.0f);
+            auto col = (i == 0) ? id(c_cyan) : (i == 1 ? id(c_agy_blue) : id(c_agy_purple));
+            it.filled_circle(ox, oy, 2, col);
+          }
+
+          const char *dots[] = {"", ".", "..", "..."};
+          auto status = id(agy_status).state;
+          if (status.empty()) status = "AGY";
+          const char *suffix = status.length() <= 13 ? dots[f % 4] : "";
+          it.printf(48, 44, id(font_small), id(c_cyan), TextAlign::TOP_CENTER, "%s%s", status.c_str(), suffix);
+
+          int bar_x = (f * 6) % 96;
+          it.filled_rectangle(bar_x, 62, 24, 2, id(c_agy_blue));
+          if (bar_x + 24 > 96) {
+            it.filled_rectangle(0, 62, (bar_x + 24) - 96, 2, id(c_agy_purple));
+          }
+
+      - id: page_usage
+        lambda: |-
+          auto label = id(usage_label).state;
+          if (label.empty()) label = "USAGE";
+          auto title_col = (label.find("CLAUDE") != std::string::npos) ? id(c_claude_hi) : id(c_cyan);
+          it.print(48, 1, id(font_small), title_col, TextAlign::TOP_CENTER, label.c_str());
+
+          auto bar_color = [&](float pct) {
+            if (pct >= 85.0f) return id(c_claude);
+            if (pct >= 60.0f) return id(c_amber);
+            return id(c_green);
+          };
+
+          float raw_s = id(session_usage).state;
+          it.print(2, 16, id(font_small), id(c_white), "Session");
+          it.rectangle(2, 28, 92, 7, id(c_dim));
+          if (!std::isnan(raw_s) && raw_s >= 0.0f) {
+            float sess = std::clamp(raw_s, 0.0f, 100.0f);
+            it.printf(94, 16, id(font_small), bar_color(sess), TextAlign::TOP_RIGHT, "%.0f%%", sess);
+            int sw = (int) lroundf(sess * 90.0f / 100.0f);
+            if (sw > 0) it.filled_rectangle(3, 29, sw, 5, bar_color(sess));
+          } else {
+            it.print(94, 16, id(font_small), id(c_dim), TextAlign::TOP_RIGHT, "--");
+          }
+
+          float raw_w = id(weekly_usage).state;
+          it.print(2, 40, id(font_small), id(c_white), "Weekly");
+          it.rectangle(2, 52, 92, 7, id(c_dim));
+          if (!std::isnan(raw_w) && raw_w >= 0.0f) {
+            float week = std::clamp(raw_w, 0.0f, 100.0f);
+            it.printf(94, 40, id(font_small), bar_color(week), TextAlign::TOP_RIGHT, "%.0f%%", week);
+            int ww = (int) lroundf(week * 90.0f / 100.0f);
+            if (ww > 0) it.filled_rectangle(3, 53, ww, 5, bar_color(week));
+          } else {
+            it.print(94, 40, id(font_small), id(c_dim), TextAlign::TOP_RIGHT, "--");
+          }
+
+      - id: page_meeting
+        lambda: |-
+          int mm = std::isnan(id(meeting_mins).state) ? -1 : (int) lroundf(id(meeting_mins).state);
+          auto mt = id(next_meeting).state;
+          auto mtime = id(next_meeting_time).state;
+          auto col = (mm >= 0 && mm <= 5) ? id(c_claude_hi) : (mm >= 0 && mm <= 15 ? id(c_amber) : id(c_cyan));
+          it.rectangle(0, 0, 96, 64, col);
+          it.print(48, 3, id(font_small), col, TextAlign::TOP_CENTER, "NEXT MEETING");
+          if (mm >= 0 && !mt.empty()) {
+            if (mm == 0) {
+              it.printf(48, 17, id(font_small), id(c_claude_hi), TextAlign::TOP_CENTER, "%s (NOW)", mtime.c_str());
+            } else if (mm < 60) {
+              it.printf(48, 17, id(font_small), col, TextAlign::TOP_CENTER, "%s (in %dm)", mtime.c_str(), mm);
+            } else {
+              it.printf(48, 17, id(font_small), col, TextAlign::TOP_CENTER, "%s (%dh%02dm)", mtime.c_str(), mm / 60, mm % 60);
+            }
+            std::string l1 = mt.substr(0, 15);
+            it.print(48, 34, id(font_small), id(c_white), TextAlign::TOP_CENTER, l1.c_str());
+            if (mt.length() > 15) {
+              std::string l2 = mt.substr(15, 15);
+              it.print(48, 47, id(font_small), id(c_white), TextAlign::TOP_CENTER, l2.c_str());
+            }
+          } else {
+            it.print(48, 28, id(font_small), id(c_green), TextAlign::TOP_CENTER, "No meetings");
+            it.print(48, 42, id(font_small), id(c_dim), TextAlign::TOP_CENTER, "Rest of day free");
+          }
+
+      - id: page_status
+        lambda: |-
+          it.rectangle(0, 0, 96, 64, id(c_cyan));
+          it.print(5, 4, id(font_small), id(c_cyan), "POCUTER");
+          if (id(ha_status_text).has_state() && !id(ha_status_text).state.empty()) {
+            it.print(5, 24, id(font_medium), id(c_white), id(ha_status_text).state.c_str());
+          } else {
+            it.print(5, 24, id(font_small), id(c_green), "HA Online");
+          }
+
+      - id: page_sensors
+        lambda: |-
+          it.rectangle(0, 0, 96, 64, id(c_green));
+          it.print(5, 4, id(font_small), id(c_green), "SENSORS");
+          it.printf(5, 19, id(font_small), id(c_white), "Bat: %.0f%% (%.2fV)", id(battery_percent).state, id(battery_voltage).state);
+          it.printf(5, 33, id(font_small), id(c_amber), "Lux: %.2fV", id(ambient_light).state);
+          it.printf(5, 47, id(font_small), id(c_cyan), "Chip: %.1fC", id(chip_temp).state);
+
+      - id: page_system
+        lambda: |-
+          it.rectangle(0, 0, 96, 64, id(c_amber));
+          it.print(5, 4, id(font_small), id(c_amber), "NETWORK");
+          it.printf(5, 24, id(font_small), id(c_white), "WiFi: %.0f dBm", id(wifi_dbm).state);
+
+# Optional unused hardware notes:
+# - Accelerometer (MXC4005XC): on main_i2c (SDA 8 / SCL 9), no native ESPHome driver.
+# - Analog Microphone: wired to GPIO 0 (ADC), no I2S support for Voice Assistant.
+
