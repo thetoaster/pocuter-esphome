@@ -251,6 +251,18 @@ switch:
           id(oled_display).update();
 
   - platform: template
+    id: analog_watch
+    name: "Analog Watch"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: |-
+          if (id(boot_done)) id(oled_display).update();
+    turn_off_action:
+      - lambda: |-
+          if (id(boot_done)) id(oled_display).update();
+
+  - platform: template
     id: claude_working
     name: "Claude Working"
     optimistic: true
@@ -531,31 +543,95 @@ display:
           }
           auto mt = id(next_meeting).state;
           auto mtime = id(next_meeting_time).state;
-          if (now.is_valid()) {
-            it.strftime(2, 1, id(font_small), id(c_cyan), "%a %d %b", now);
-            it.strftime(48, 30, id(font_clock), id(c_white), TextAlign::CENTER, "%H:%M", now);
-            if (mm >= 0 && mm <= 60 && !mt.empty()) {
-              auto mcol = (mm <= 5) ? id(c_claude_hi) : (mm <= 15 ? id(c_amber) : id(c_cyan));
-              std::string short_t = mt.substr(0, 10);
-              if (mm == 0) {
-                it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "NOW %s", short_t.c_str());
-              } else if (mm <= 15) {
-                it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "%dm %s", mm, short_t.c_str());
-              } else {
-                it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "%s %s", mtime.c_str(), short_t.c_str());
+
+          if (id(analog_watch).state) {
+            const int cx = 31;
+            const int cy = 32;
+            it.circle(cx, cy, 30, id(c_dim));
+            for (int i = 0; i < 12; i++) {
+              float a = i * 0.523599f - 1.570796f;
+              float ca = cosf(a), sa = sinf(a);
+              bool card = (i % 3 == 0);
+              int r1 = card ? 24 : 27;
+              int x1 = cx + (int) lroundf(ca * r1);
+              int y1 = cy + (int) lroundf(sa * r1);
+              int x2 = cx + (int) lroundf(ca * 29.0f);
+              int y2 = cy + (int) lroundf(sa * 29.0f);
+              it.line(x1, y1, x2, y2, card ? id(c_white) : id(c_dim));
+            }
+            if (now.is_valid()) {
+              float ha = ((now.hour % 12) + now.minute / 60.0f) * 0.523599f - 1.570796f;
+              float ma = (now.minute + now.second / 60.0f) * 0.104720f - 1.570796f;
+              float sa = now.second * 0.104720f - 1.570796f;
+
+              int hx = cx + (int) lroundf(cosf(ha) * 15.0f);
+              int hy = cy + (int) lroundf(sinf(ha) * 15.0f);
+              int px = (int) lroundf(-sinf(ha));
+              int py = (int) lroundf(cosf(ha));
+              it.line(cx, cy, hx, hy, id(c_white));
+              it.line(cx + px, cy + py, hx + px, hy + py, id(c_white));
+
+              int mx = cx + (int) lroundf(cosf(ma) * 22.0f);
+              int my = cy + (int) lroundf(sinf(ma) * 22.0f);
+              it.line(cx, cy, mx, my, id(c_cyan));
+
+              int sx1 = cx - (int) lroundf(cosf(sa) * 5.0f);
+              int sy1 = cy - (int) lroundf(sinf(sa) * 5.0f);
+              int sx2 = cx + (int) lroundf(cosf(sa) * 24.0f);
+              int sy2 = cy + (int) lroundf(sinf(sa) * 24.0f);
+              int slx = cx + (int) lroundf(cosf(sa) * 20.0f);
+              int sly = cy + (int) lroundf(sinf(sa) * 20.0f);
+              it.line(sx1, sy1, sx2, sy2, id(c_claude_hi));
+              it.filled_circle(slx, sly, 2, id(c_claude_hi));
+              it.filled_circle(cx, cy, 2, id(c_white));
+
+              it.strftime(80, 2, id(font_small), id(c_cyan), TextAlign::TOP_CENTER, "%a", now);
+              it.strftime(80, 14, id(font_small), id(c_white), TextAlign::TOP_CENTER, "%d.%m", now);
+              if (mm >= 0 && mm <= 60 && !mt.empty()) {
+                auto mcol = (mm <= 5) ? id(c_claude_hi) : (mm <= 15 ? id(c_amber) : id(c_cyan));
+                if (mm == 0) {
+                  it.print(80, 28, id(font_small), mcol, TextAlign::TOP_CENTER, "NOW");
+                } else if (mm <= 15) {
+                  it.printf(80, 28, id(font_small), mcol, TextAlign::TOP_CENTER, "%dm", mm);
+                } else {
+                  it.print(80, 28, id(font_small), mcol, TextAlign::TOP_CENTER, mtime.c_str());
+                }
+                it.print(80, 39, id(font_small), id(c_white), TextAlign::TOP_CENTER, mt.substr(0, 5).c_str());
               }
-              it.filled_rectangle(0, 62, (now.second + 1) * 96 / 60, 2, mcol);
             } else {
-              it.strftime(48, 49, id(font_small), id(c_amber), TextAlign::TOP_CENTER, ":%S", now);
-              it.filled_rectangle(0, 62, (now.second + 1) * 96 / 60, 2, id(c_cyan));
+              it.print(80, 26, id(font_small), id(c_amber), TextAlign::TOP_CENTER, "Sync");
+            }
+            if (!std::isnan(id(battery_percent).state)) {
+              auto bat_color = id(battery_percent).state < 25.0f ? id(c_amber) : id(c_green);
+              it.printf(80, 51, id(font_small), bat_color, TextAlign::TOP_CENTER, "%.0f%%", id(battery_percent).state);
             }
           } else {
-            it.print(48, 32, id(font_clock), id(c_white), TextAlign::CENTER, "--:--");
-            it.print(48, 49, id(font_small), id(c_amber), TextAlign::TOP_CENTER, "Syncing...");
-          }
-          if (!std::isnan(id(battery_percent).state)) {
-            auto bat_color = id(battery_percent).state < 25.0f ? id(c_amber) : id(c_green);
-            it.printf(94, 1, id(font_small), bat_color, TextAlign::TOP_RIGHT, "%.0f%%", id(battery_percent).state);
+            if (now.is_valid()) {
+              it.strftime(2, 1, id(font_small), id(c_cyan), "%a %d %b", now);
+              it.strftime(48, 30, id(font_clock), id(c_white), TextAlign::CENTER, "%H:%M", now);
+              if (mm >= 0 && mm <= 60 && !mt.empty()) {
+                auto mcol = (mm <= 5) ? id(c_claude_hi) : (mm <= 15 ? id(c_amber) : id(c_cyan));
+                std::string short_t = mt.substr(0, 10);
+                if (mm == 0) {
+                  it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "NOW %s", short_t.c_str());
+                } else if (mm <= 15) {
+                  it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "%dm %s", mm, short_t.c_str());
+                } else {
+                  it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "%s %s", mtime.c_str(), short_t.c_str());
+                }
+                it.filled_rectangle(0, 62, (now.second + 1) * 96 / 60, 2, mcol);
+              } else {
+                it.strftime(48, 49, id(font_small), id(c_amber), TextAlign::TOP_CENTER, ":%S", now);
+                it.filled_rectangle(0, 62, (now.second + 1) * 96 / 60, 2, id(c_cyan));
+              }
+            } else {
+              it.print(48, 32, id(font_clock), id(c_white), TextAlign::CENTER, "--:--");
+              it.print(48, 49, id(font_small), id(c_amber), TextAlign::TOP_CENTER, "Syncing...");
+            }
+            if (!std::isnan(id(battery_percent).state)) {
+              auto bat_color = id(battery_percent).state < 25.0f ? id(c_amber) : id(c_green);
+              it.printf(94, 1, id(font_small), bat_color, TextAlign::TOP_RIGHT, "%.0f%%", id(battery_percent).state);
+            }
           }
 
       - id: page_claude
