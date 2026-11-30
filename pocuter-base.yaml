@@ -49,14 +49,6 @@ globals:
     type: bool
     restore_value: no
     initial_value: "false"
-  - id: last_watch_min
-    type: int
-    restore_value: no
-    initial_value: "-1"
-  - id: eco_tick
-    type: int
-    restore_value: no
-    initial_value: "0"
   - id: boot_done
     type: bool
     restore_value: no
@@ -82,9 +74,7 @@ script:
       - component.update: oled_display
       - delay: 8s
       - display.page.show: page_watch
-      - lambda: |-
-          id(last_watch_min) = -1;
-          id(oled_display).update();
+      - component.update: oled_display
 
   - id: meeting_alert
     mode: restart
@@ -107,9 +97,7 @@ script:
             - component.update: oled_display
             - delay: 10s
             - display.page.show: page_watch
-            - lambda: |-
-                id(last_watch_min) = -1;
-                id(oled_display).update();
+            - component.update: oled_display
           else:
             - delay: 5s
       - light.turn_off: status_led
@@ -124,39 +112,8 @@ interval:
               - switch.is_on: agy_working
           then:
             - lambda: |-
-                id(eco_tick)++;
-                if (id(eco_mode).state && (id(eco_tick) % 2 != 0)) return;
                 id(claude_frame)++;
                 id(oled_display).update();
-
-  - interval: 1s
-    then:
-      - if:
-          condition:
-            and:
-              - switch.is_off: claude_working
-              - switch.is_off: agy_working
-          then:
-            - lambda: |-
-                if (!id(eco_mode).state) {
-                  id(oled_display).update();
-                  return;
-                }
-                auto *page = id(oled_display).get_active_page();
-                if (page == id(page_watch)) {
-                  auto now = id(ha_time).now();
-                  int m = now.is_valid() ? now.minute : -2;
-                  if (m != id(last_watch_min)) {
-                    id(last_watch_min) = m;
-                    id(oled_display).update();
-                  }
-                } else {
-                  static int sec = 0;
-                  if (++sec >= 5) {
-                    sec = 0;
-                    id(oled_display).update();
-                  }
-                }
 
 external_components:
   - source: github://thetoaster/pocuter-esphome@main
@@ -251,16 +208,12 @@ switch:
           id(oled_display).set_brightness(0.35f);
           esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
           esp_wifi_set_max_tx_power(56);
-          id(last_watch_min) = -1;
-          id(oled_display).update();
     turn_off_action:
       - lambda: |-
           if (!id(boot_done)) return;
           id(oled_display).set_brightness(1.0f);
           esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
           esp_wifi_set_max_tx_power(80);
-          id(last_watch_min) = -1;
-          id(oled_display).update();
 
   - platform: template
     id: claude_working
@@ -535,7 +488,7 @@ display:
     dc_pin:
       aw9523: aw9523_hub
       number: 13
-    update_interval: never
+    update_interval: 1s
     pages:
       - id: page_watch
         lambda: |-
@@ -543,7 +496,6 @@ display:
           int mm = std::isnan(id(meeting_mins).state) ? -1 : (int) lroundf(id(meeting_mins).state);
           auto mt = id(next_meeting).state;
           auto mtime = id(next_meeting_time).state;
-          bool eco = id(eco_mode).state;
           if (now.is_valid()) {
             it.strftime(2, 1, id(font_small), id(c_cyan), "%a %d %b", now);
             it.strftime(48, 30, id(font_clock), id(c_white), TextAlign::CENTER, "%H:%M", now);
@@ -557,11 +509,7 @@ display:
               } else {
                 it.printf(48, 48, id(font_small), mcol, TextAlign::TOP_CENTER, "%s %s", mtime.c_str(), short_t.c_str());
               }
-              if (!eco) {
-                it.filled_rectangle(0, 62, (now.second + 1) * 96 / 60, 2, mcol);
-              }
-            } else if (eco) {
-              it.print(48, 50, id(font_small), id(c_dim), TextAlign::TOP_CENTER, "ECO");
+              it.filled_rectangle(0, 62, (now.second + 1) * 96 / 60, 2, mcol);
             } else {
               it.strftime(48, 49, id(font_small), id(c_amber), TextAlign::TOP_CENTER, ":%S", now);
               it.filled_rectangle(0, 62, (now.second + 1) * 96 / 60, 2, id(c_cyan));
