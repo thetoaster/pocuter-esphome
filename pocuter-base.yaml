@@ -7,11 +7,13 @@ esphome:
     - priority: 700
       then:
         - switch.turn_on: oled_power
+        - delay: 150ms
     - priority: -100
       then:
         - lambda: |-
             id(boot_done) = true;
             id(oled_display).set_brightness(id(eco_mode).state ? 0.35f : 1.0f);
+            id(oled_display).set_rotation(id(rotate_180).state ? display::DISPLAY_ROTATION_180_DEGREES : display::DISPLAY_ROTATION_0_DEGREES);
             id(oled_display).update();
 
 esp32:
@@ -229,6 +231,22 @@ switch:
           id(oled_display).set_brightness(1.0f);
           esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
           esp_wifi_set_max_tx_power(80);
+
+  - platform: template
+    id: rotate_180
+    name: "Rotate 180"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: |-
+          if (!id(boot_done)) return;
+          id(oled_display).set_rotation(display::DISPLAY_ROTATION_180_DEGREES);
+          id(oled_display).update();
+    turn_off_action:
+      - lambda: |-
+          if (!id(boot_done)) return;
+          id(oled_display).set_rotation(display::DISPLAY_ROTATION_0_DEGREES);
+          id(oled_display).update();
 
   - platform: template
     id: claude_working
