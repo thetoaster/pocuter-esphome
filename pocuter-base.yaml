@@ -49,6 +49,10 @@ globals:
     type: bool
     restore_value: no
     initial_value: "false"
+  - id: meeting_ts
+    type: int64_t
+    restore_value: no
+    initial_value: "0"
   - id: boot_done
     type: bool
     restore_value: no
@@ -114,6 +118,17 @@ interval:
             - lambda: |-
                 id(claude_frame)++;
                 id(oled_display).update();
+
+  - interval: 10s
+    then:
+      - lambda: |-
+          auto now = id(ha_time).now();
+          if (!now.is_valid() || id(meeting_ts) <= 0) return;
+          int64_t diff = id(meeting_ts) - (int64_t) now.timestamp;
+          if (diff >= -60 && diff <= 120 && !id(meeting_alerted)) {
+            id(meeting_alerted) = true;
+            id(meeting_alert).execute();
+          }
 
 external_components:
   - source: github://thetoaster/pocuter-esphome@main
@@ -272,26 +287,6 @@ number:
     initial_value: -1
     optimistic: true
 
-  - platform: template
-    id: meeting_mins
-    name: "Meeting Mins"
-    min_value: -1
-    max_value: 1440
-    step: 1
-    initial_value: -1
-    optimistic: true
-    set_action:
-      - lambda: |-
-          if (x >= 0 && x <= 2) {
-            if (!id(meeting_alerted)) {
-              id(meeting_alerted) = true;
-              id(meeting_alert).execute();
-            }
-          } else {
-            id(meeting_alerted) = false;
-          }
-          id(oled_display).update();
-
 text:
   - platform: template
     id: next_meeting
@@ -306,6 +301,20 @@ text:
     mode: text
     optimistic: true
     initial_value: ""
+
+  - platform: template
+    id: meeting_epoch
+    name: "Meeting Epoch"
+    mode: text
+    optimistic: true
+    initial_value: "0"
+    set_action:
+      - lambda: |-
+          int64_t ts = strtoll(x.c_str(), nullptr, 10);
+          if (ts != id(meeting_ts)) {
+            id(meeting_ts) = ts;
+            id(meeting_alerted) = false;
+          }
 
   - platform: template
     id: usage_label
@@ -493,7 +502,13 @@ display:
       - id: page_watch
         lambda: |-
           auto now = id(ha_time).now();
-          int mm = std::isnan(id(meeting_mins).state) ? -1 : (int) lroundf(id(meeting_mins).state);
+          int mm = -1;
+          if (now.is_valid() && id(meeting_ts) > 0) {
+            int64_t diff = id(meeting_ts) - (int64_t) now.timestamp;
+            if (diff >= -300) {
+              mm = (diff <= 0) ? 0 : (int) ((diff + 59) / 60);
+            }
+          }
           auto mt = id(next_meeting).state;
           auto mtime = id(next_meeting_time).state;
           if (now.is_valid()) {
@@ -634,7 +649,14 @@ display:
 
       - id: page_meeting
         lambda: |-
-          int mm = std::isnan(id(meeting_mins).state) ? -1 : (int) lroundf(id(meeting_mins).state);
+          auto now = id(ha_time).now();
+          int mm = -1;
+          if (now.is_valid() && id(meeting_ts) > 0) {
+            int64_t diff = id(meeting_ts) - (int64_t) now.timestamp;
+            if (diff >= -300) {
+              mm = (diff <= 0) ? 0 : (int) ((diff + 59) / 60);
+            }
+          }
           auto mt = id(next_meeting).state;
           auto mtime = id(next_meeting_time).state;
           auto col = (mm >= 0 && mm <= 5) ? id(c_claude_hi) : (mm >= 0 && mm <= 15 ? id(c_amber) : id(c_cyan));
