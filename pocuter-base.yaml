@@ -109,7 +109,7 @@ script:
       - light.turn_off: status_led
 
 interval:
-  - interval: 250ms
+  - interval: 100ms
     then:
       - if:
           condition:
@@ -135,11 +135,13 @@ interval:
 external_components:
   - source: github://thetoaster/pocuter-esphome@main
     components: [ aw9523 ]
+    refresh: 1min
   
 i2c:
   id: main_i2c
   sda: 8
   scl: 9
+  frequency: 400kHz
   scan: false
 
 aw9523:
@@ -561,12 +563,12 @@ display:
           const int cx = 48;
           const int cy = 22;
           const int f = id(claude_frame);
-          const float base = f * 0.22f;
-          const float pulse = 0.85f + 0.25f * sinf(f * 0.4f);
+          const float base = f * 0.24f;
+          const float pulse = 0.90f + 0.14f * sinf(f * 0.25f);
 
           for (int i = 0; i < 8; i++) {
             float a = base + i * 0.785398f;
-            float r = ((i % 2 == 0) ? 14.0f : 9.0f) * pulse;
+            float r = ((i % 2 == 0) ? 14.5f : 9.5f) * pulse;
             int x1 = cx + (int) lroundf(cosf(a) * 3.0f);
             int y1 = cy + (int) lroundf(sinf(a) * 3.0f);
             int x2 = cx + (int) lroundf(cosf(a) * r);
@@ -575,15 +577,15 @@ display:
             it.line(x1, y1, x2, y2, col);
           }
           it.filled_circle(cx, cy, 4, id(c_claude_hi));
-          it.circle(cx, cy, 17 + (f % 3), id(c_claude_dim));
+          it.circle(cx, cy, 17, id(c_claude_dim));
 
           const char *dots[] = {"", ".", "..", "..."};
           auto status = id(claude_status).state;
           if (status.empty()) status = "Working";
-          const char *suffix = status.length() <= 13 ? dots[f % 4] : "";
+          const char *suffix = status.length() <= 13 ? dots[(f / 3) % 4] : "";
           it.printf(48, 44, id(font_small), id(c_claude_hi), TextAlign::TOP_CENTER, "%s%s", status.c_str(), suffix);
 
-          int bar_x = (f * 6) % 96;
+          int bar_x = (f * 4) % 96;
           it.filled_rectangle(bar_x, 62, 24, 2, id(c_claude));
           if (bar_x + 24 > 96) {
             it.filled_rectangle(0, 62, (bar_x + 24) - 96, 2, id(c_claude));
@@ -593,8 +595,8 @@ display:
         lambda: |-
           const int cx = 48;
           const int f = id(claude_frame);
-          const int cy = 22 + (int) lroundf(sinf(f * 0.45f) * 3.0f);
-          const float pulse = 0.85f + 0.25f * sinf(f * 0.5f);
+          const int cy = 22 + (int) lroundf(sinf(f * 0.25f) * 2.5f);
+          const float pulse = 0.90f + 0.14f * sinf(f * 0.30f);
           const int r_long = (int) lroundf(12.0f * pulse);
           const int r_mid = (int) lroundf(4.0f * pulse);
 
@@ -609,7 +611,7 @@ display:
           it.filled_circle(cx, cy, 3, id(c_white));
 
           for (int i = 0; i < 3; i++) {
-            float a = f * 0.35f + i * 2.094f;
+            float a = f * 0.32f + i * 2.094f;
             int ox = cx + (int) lroundf(cosf(a) * 18.0f);
             int oy = 22 + (int) lroundf(sinf(a) * 8.0f);
             auto col = (i == 0) ? id(c_cyan) : (i == 1 ? id(c_agy_blue) : id(c_agy_purple));
@@ -619,10 +621,10 @@ display:
           const char *dots[] = {"", ".", "..", "..."};
           auto status = id(agy_status).state;
           if (status.empty()) status = "AGY";
-          const char *suffix = status.length() <= 13 ? dots[f % 4] : "";
+          const char *suffix = status.length() <= 13 ? dots[(f / 3) % 4] : "";
           it.printf(48, 44, id(font_small), id(c_cyan), TextAlign::TOP_CENTER, "%s%s", status.c_str(), suffix);
 
-          int bar_x = (f * 6) % 96;
+          int bar_x = (f * 4) % 96;
           it.filled_rectangle(bar_x, 62, 24, 2, id(c_agy_blue));
           if (bar_x + 24 > 96) {
             it.filled_rectangle(0, 62, (bar_x + 24) - 96, 2, id(c_agy_purple));

@@ -120,7 +120,10 @@ bool AW9523Component::digital_read_cache(uint8_t pin) { return (this->input_mask
 void AW9523Component::digital_write_hw(uint8_t pin, bool value) {
   if (this->is_failed())
     return;
-  assign_bits(this->output_mask_, static_cast<uint16_t>(1U << pin), value);
+  uint16_t bit = static_cast<uint16_t>(1U << pin);
+  if (((this->output_mask_ & bit) != 0) == value)
+    return;
+  assign_bits(this->output_mask_, bit, value);
   this->write_port_(AW9523_REG_OUTPUT_PORT0, AW9523_REG_OUTPUT_PORT1, pin, this->output_mask_);
 }
 
