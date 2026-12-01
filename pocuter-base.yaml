@@ -16,7 +16,6 @@ esphome:
             id(oled_display).set_brightness(id(eco_mode).state ? 0.35f : 1.0f);
             id(oled_display).set_rotation(id(rotate_180).state ? display::DISPLAY_ROTATION_180_DEGREES : display::DISPLAY_ROTATION_0_DEGREES);
             id(oled_display).update();
-        - script.execute: ble_fallback_delay
 
 esp32:
   board: esp32-c3-devkitm-1
@@ -34,7 +33,6 @@ api:
 wifi:
   reboot_timeout: 0s
   on_connect:
-    - script.stop: ble_fallback_delay
     - lambda: |-
         if (id(eco_mode).state) {
           esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
@@ -43,11 +41,6 @@ wifi:
           esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
           esp_wifi_set_max_tx_power(80);
         }
-        if (!id(ble_force).state && id(pocuter_ble).is_active()) {
-          id(pocuter_ble).disable();
-        }
-  on_disconnect:
-    - script.execute: ble_fallback_delay
 captive_portal:
 
 web_server:
@@ -57,7 +50,7 @@ web_server:
 esp32_ble:
   id: pocuter_ble
   name: "Pocuter-One"
-  enable_on_boot: false
+  enable_on_boot: true
   max_connections: 1
 
 esp32_ble_server:
@@ -160,20 +153,6 @@ globals:
     initial_value: "false"
 
 script:
-  - id: ble_fallback_delay
-    mode: restart
-    then:
-      - delay: 15s
-      - if:
-          condition:
-            not:
-              wifi.connected:
-          then:
-            - lambda: |-
-                if (!id(pocuter_ble).is_active()) {
-                  id(pocuter_ble).enable();
-                }
-
   - id: claude_timeout
     mode: restart
     then:
@@ -374,22 +353,6 @@ switch:
     turn_off_action:
       - lambda: |-
           if (id(boot_done)) id(oled_display).update();
-
-  - platform: template
-    id: ble_force
-    name: "BLE Fallback"
-    optimistic: true
-    restore_mode: RESTORE_DEFAULT_OFF
-    turn_on_action:
-      - lambda: |-
-          if (id(boot_done) && !id(pocuter_ble).is_active()) {
-            id(pocuter_ble).enable();
-          }
-    turn_off_action:
-      - lambda: |-
-          if (id(boot_done) && id(pocuter_ble).is_active()) {
-            id(pocuter_ble).disable();
-          }
 
   - platform: template
     id: claude_working
