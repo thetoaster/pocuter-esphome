@@ -3,6 +3,7 @@ esphome:
   friendly_name: Pocuter One
   includes:
     - <esp_wifi.h>
+    - <sys/time.h>
   on_boot:
     - priority: 700
       then:
@@ -15,6 +16,7 @@ esphome:
             id(oled_display).set_brightness(id(eco_mode).state ? 0.35f : 1.0f);
             id(oled_display).set_rotation(id(rotate_180).state ? display::DISPLAY_ROTATION_180_DEGREES : display::DISPLAY_ROTATION_0_DEGREES);
             id(oled_display).update();
+        - script.execute: ble_fallback_delay
 
 esp32:
   board: esp32-c3-devkitm-1
@@ -26,8 +28,13 @@ esp32:
 logger:
   hardware_uart: USB_SERIAL_JTAG
 
+api:
+  reboot_timeout: 0s
+
 wifi:
+  reboot_timeout: 0s
   on_connect:
+    - script.stop: ble_fallback_delay
     - lambda: |-
         if (id(eco_mode).state) {
           esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
@@ -36,11 +43,103 @@ wifi:
           esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
           esp_wifi_set_max_tx_power(80);
         }
+        if (!id(ble_force).state && id(pocuter_ble).is_active()) {
+          id(pocuter_ble).disable();
+        }
+  on_disconnect:
+    - script.execute: ble_fallback_delay
 captive_portal:
 
 web_server:
   port: 80
   version: 3
+
+esp32_ble:
+  id: pocuter_ble
+  name: "Pocuter-One"
+  enable_on_boot: false
+  max_connections: 1
+
+esp32_ble_server:
+  manufacturer: "Pocuter"
+  model: "Pocuter One"
+  services:
+    - uuid: "706f6375-7465-7200-0001-000000000001"
+      advertise: true
+      characteristics:
+        - uuid: "706f6375-7465-7200-0001-000000000002"
+          write: true
+          write_no_response: true
+          on_write:
+            then:
+              - lambda: |-
+                  std::string cmd(x.begin(), x.end());
+                  if (cmd == "AGY_OFF") {
+                    id(agy_working).turn_off();
+                  } else if (cmd == "CLAUDE_OFF") {
+                    id(claude_working).turn_off();
+                  } else if (cmd.rfind("AGY:", 0) == 0) {
+                    auto call = id(agy_status).make_call();
+                    call.set_value(cmd.substr(4));
+                    call.perform();
+                  } else if (cmd.rfind("CLAUDE:", 0) == 0) {
+                    auto call = id(claude_status).make_call();
+                    call.set_value(cmd.substr(7));
+                    call.perform();
+                  } else if (cmd.rfind("TIME:", 0) == 0) {
+                    int64_t ep = strtoll(cmd.c_str() + 5, nullptr, 10);
+                    if (ep > 1700000000) {
+                      struct timeval tv{};
+                      tv.tv_sec = (time_t) ep;
+                      settimeofday(&tv, nullptr);
+                    }
+                  } else if (cmd.rfind("USAGE:", 0) == 0) {
+                    std::string rest = cmd.substr(6);
+                    auto p1 = rest.find('|');
+                    auto p2 = (p1 == std::string::npos) ? std::string::npos : rest.find('|', p1 + 1);
+                    if (p1 != std::string::npos && p2 != std::string::npos) {
+                      auto lc = id(usage_label).make_call();
+                      lc.set_value(rest.substr(0, p1));
+                      lc.perform();
+                      auto sc = id(session_usage).make_call();
+                      sc.set_value(strtof(rest.substr(p1 + 1, p2 - p1 - 1).c_str(), nullptr));
+                      sc.perform();
+                      auto wc = id(weekly_usage).make_call();
+                      wc.set_value(strtof(rest.substr(p2 + 1).c_str(), nullptr));
+                      wc.perform();
+                    }
+                  } else if (cmd.rfind("MEET:", 0) == 0) {
+                    std::string rest = cmd.substr(5);
+                    auto p1 = rest.find('|');
+                    auto p2 = (p1 == std::string::npos) ? std::string::npos : rest.find('|', p1 + 1);
+                    if (p1 != std::string::npos && p2 != std::string::npos) {
+                      auto tc = id(next_meeting_time).make_call();
+                      tc.set_value(rest.substr(0, p1));
+                      tc.perform();
+                      auto ec = id(meeting_epoch).make_call();
+                      ec.set_value(rest.substr(p1 + 1, p2 - p1 - 1));
+                      ec.perform();
+                      auto mc = id(next_meeting).make_call();
+                      mc.set_value(rest.substr(p2 + 1));
+                      mc.perform();
+                    }
+                  } else if (cmd == "ECO:1") {
+                    id(eco_mode).turn_on();
+                  } else if (cmd == "ECO:0") {
+                    id(eco_mode).turn_off();
+                  } else if (cmd == "ROT:1") {
+                    id(rotate_180).turn_on();
+                  } else if (cmd == "ROT:0") {
+                    id(rotate_180).turn_off();
+                  } else if (cmd == "ANALOG:1") {
+                    id(analog_watch).turn_on();
+                  } else if (cmd == "ANALOG:0") {
+                    id(analog_watch).turn_off();
+                  } else if (cmd == "DISP:1") {
+                    id(oled_power).turn_on();
+                  } else if (cmd == "DISP:0") {
+                    id(oled_power).turn_off();
+                  }
 
 globals:
   - id: claude_frame
@@ -61,6 +160,20 @@ globals:
     initial_value: "false"
 
 script:
+  - id: ble_fallback_delay
+    mode: restart
+    then:
+      - delay: 15s
+      - if:
+          condition:
+            not:
+              wifi.connected:
+          then:
+            - lambda: |-
+                if (!id(pocuter_ble).is_active()) {
+                  id(pocuter_ble).enable();
+                }
+
   - id: claude_timeout
     mode: restart
     then:
@@ -261,6 +374,22 @@ switch:
     turn_off_action:
       - lambda: |-
           if (id(boot_done)) id(oled_display).update();
+
+  - platform: template
+    id: ble_force
+    name: "BLE Fallback"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: |-
+          if (id(boot_done) && !id(pocuter_ble).is_active()) {
+            id(pocuter_ble).enable();
+          }
+    turn_off_action:
+      - lambda: |-
+          if (id(boot_done) && id(pocuter_ble).is_active()) {
+            id(pocuter_ble).disable();
+          }
 
   - platform: template
     id: claude_working
