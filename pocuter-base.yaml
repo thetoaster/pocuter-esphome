@@ -16,6 +16,7 @@ esphome:
             id(oled_display).set_brightness(id(eco_mode).state ? 0.35f : 1.0f);
             id(oled_display).set_rotation(id(rotate_180).state ? display::DISPLAY_ROTATION_180_DEGREES : display::DISPLAY_ROTATION_0_DEGREES);
             id(oled_display).update();
+        - script.execute: wifi_auto_off
 
 esp32:
   board: esp32-c3-devkitm-1
@@ -31,8 +32,10 @@ api:
   reboot_timeout: 0s
 
 wifi:
+  id: main_wifi
   reboot_timeout: 0s
   on_connect:
+    - script.stop: wifi_auto_off
     - lambda: |-
         if (id(eco_mode).state) {
           esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
@@ -41,7 +44,11 @@ wifi:
           esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
           esp_wifi_set_max_tx_power(80);
         }
-captive_portal:
+    - script.execute: mute_ble_adv
+  on_disconnect:
+    - script.stop: mute_ble_adv
+    - script.execute: unmute_ble_adv
+    - script.execute: wifi_auto_off
 
 web_server:
   port: 80
@@ -132,7 +139,18 @@ esp32_ble_server:
                     id(oled_power).turn_on();
                   } else if (cmd == "DISP:0") {
                     id(oled_power).turn_off();
+                  } else if (cmd == "WIFI:1") {
+                    id(enable_wifi_mode).execute();
+                  } else if (cmd == "WIFI:0") {
+                    id(enter_ble_mode).execute();
+                  } else if (cmd == "USAGE_SHOW") {
+                    id(show_usage_then_watch).execute();
                   }
+              - script.execute: update_ble_status
+        - uuid: "706f6375-7465-7200-0001-000000000003"
+          id: ble_status_char
+          read: true
+          value: "{}"
 
 globals:
   - id: claude_frame
@@ -151,8 +169,90 @@ globals:
     type: bool
     restore_value: no
     initial_value: "false"
+  - id: ble_adv_muted
+    type: bool
+    restore_value: no
+    initial_value: "false"
 
 script:
+  - id: mute_ble_adv
+    mode: restart
+    then:
+      - delay: 3s
+      - if:
+          condition:
+            wifi.connected:
+          then:
+            - lambda: |-
+                if (!id(ble_adv_muted)) {
+                  id(ble_adv_muted) = true;
+                  id(pocuter_ble).advertising_stop();
+                }
+
+  - id: unmute_ble_adv
+    mode: restart
+    then:
+      - lambda: |-
+          if (id(ble_adv_muted)) {
+            id(ble_adv_muted) = false;
+            id(pocuter_ble).advertising_start();
+          }
+
+  - id: wifi_auto_off
+    mode: restart
+    then:
+      - delay: 30s
+      - if:
+          condition:
+            not:
+              wifi.connected:
+          then:
+            - script.execute: enter_ble_mode
+
+  - id: enter_ble_mode
+    mode: restart
+    then:
+      - script.stop: mute_ble_adv
+      - script.stop: wifi_auto_off
+      - wifi.disable:
+      - script.execute: unmute_ble_adv
+      - script.execute: update_ble_status
+      - component.update: oled_display
+
+  - id: enable_wifi_mode
+    mode: restart
+    then:
+      - wifi.enable:
+      - script.execute: wifi_auto_off
+      - component.update: oled_display
+
+  - id: update_ble_status
+    mode: restart
+    then:
+      - lambda: |-
+          char buf[192];
+          int bat = std::isnan(id(battery_percent).state) ? -1 : (int) lroundf(id(battery_percent).state);
+          float v = std::isnan(id(battery_voltage).state) ? 0.0f : id(battery_voltage).state;
+          float temp = std::isnan(id(chip_temp).state) ? 0.0f : id(chip_temp).state;
+          int rssi = (id(main_wifi).is_connected() && !std::isnan(id(wifi_dbm).state)) ? (int) lroundf(id(wifi_dbm).state) : 0;
+          int wf = id(main_wifi).is_disabled() ? 0 : (id(main_wifi).is_connected() ? 2 : 1);
+          std::string mt = id(next_meeting).state;
+          for (char &c : mt) { if (c == '"' || c == '\\') c = ' '; }
+          if (mt.length() > 20) mt = mt.substr(0, 20);
+          std::string mtime = id(next_meeting_time).state;
+          snprintf(buf, sizeof(buf),
+                   "{\"bat\":%d,\"v\":%.2f,\"temp\":%.1f,\"eco\":%d,\"rot\":%d,\"analog\":%d,\"disp\":%d,\"wifi\":%d,\"rssi\":%d,\"claude\":%d,\"agy\":%d,\"mt\":\"%s\",\"m\":\"%s\"}",
+                   bat, v, temp,
+                   id(eco_mode).state ? 1 : 0,
+                   id(rotate_180).state ? 1 : 0,
+                   id(analog_watch).state ? 1 : 0,
+                   id(oled_power).state ? 1 : 0,
+                   wf, rssi,
+                   id(claude_working).state ? 1 : 0,
+                   id(agy_working).state ? 1 : 0,
+                   mtime.c_str(), mt.c_str());
+          id(ble_status_char)->set_value(std::string(buf));
+
   - id: claude_timeout
     mode: restart
     then:
@@ -217,11 +317,15 @@ interval:
     then:
       - lambda: |-
           auto now = id(ha_time).now();
-          if (!now.is_valid() || id(meeting_ts) <= 0) return;
-          int64_t diff = id(meeting_ts) - (int64_t) now.timestamp;
-          if (diff >= -60 && diff <= 120 && !id(meeting_alerted)) {
-            id(meeting_alerted) = true;
-            id(meeting_alert).execute();
+          if (now.is_valid() && id(meeting_ts) > 0) {
+            int64_t diff = id(meeting_ts) - (int64_t) now.timestamp;
+            if (diff >= -60 && diff <= 120 && !id(meeting_alerted)) {
+              id(meeting_alerted) = true;
+              id(meeting_alert).execute();
+            }
+          }
+          if (!id(ble_adv_muted)) {
+            id(update_ble_status).execute();
           }
 
 external_components:
@@ -298,6 +402,13 @@ text_sensor:
 time:
   - platform: homeassistant
     id: ha_time
+
+button:
+  - platform: template
+    id: switch_to_ble
+    name: "BLE Only Mode"
+    on_press:
+      - script.execute: enter_ble_mode
 
 switch:
   - platform: gpio
@@ -553,7 +664,19 @@ binary_sensor:
       mode:
         input: true
     on_press:
-      - switch.toggle: oled_power
+      - if:
+          condition:
+            lambda: "return id(oled_display).get_active_page() == id(page_system);"
+          then:
+            - if:
+                condition:
+                  wifi.enabled:
+                then:
+                  - script.execute: enter_ble_mode
+                else:
+                  - script.execute: enable_wifi_mode
+          else:
+            - switch.toggle: oled_power
 
 color:
   - id: c_white
@@ -889,9 +1012,24 @@ display:
 
       - id: page_system
         lambda: |-
-          it.rectangle(0, 0, 96, 64, id(c_amber));
-          it.print(5, 4, id(font_small), id(c_amber), "NETWORK");
-          it.printf(5, 24, id(font_small), id(c_white), "WiFi: %.0f dBm", id(wifi_dbm).state);
+          bool wf_off = id(main_wifi).is_disabled();
+          bool wf_ok = id(main_wifi).is_connected();
+          auto bcol = wf_off ? id(c_cyan) : id(c_amber);
+          it.rectangle(0, 0, 96, 64, bcol);
+          it.print(5, 4, id(font_small), bcol, "NETWORK");
+          if (wf_ok) {
+            it.printf(5, 19, id(font_small), id(c_white), "WiFi: %.0f dBm", id(wifi_dbm).state);
+            it.print(5, 33, id(font_small), id(c_dim), "BLE: off");
+            it.print(5, 48, id(font_small), id(c_cyan), "Btn3: BLE Only");
+          } else if (wf_off) {
+            it.print(5, 19, id(font_small), id(c_amber), "WiFi: OFF");
+            it.print(5, 33, id(font_small), id(c_green), "BLE: active");
+            it.print(5, 48, id(font_small), id(c_white), "Btn3: WiFi ON");
+          } else {
+            it.print(5, 19, id(font_small), id(c_amber), "WiFi: Connect..");
+            it.print(5, 33, id(font_small), id(c_cyan), "BLE: active");
+            it.print(5, 48, id(font_small), id(c_dim), "Btn3: BLE Only");
+          }
 
 # Optional unused hardware notes:
 # - Accelerometer (MXC4005XC): on main_i2c (SDA 8 / SCL 9), no native ESPHome driver.
