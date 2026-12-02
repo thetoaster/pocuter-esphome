@@ -28,7 +28,7 @@ cp ~/workspace/pocuter-esphome/.env.example ~/workspace/pocuter-esphome/.env.loc
 
 Set `CALENDAR_ICS_URL`, `CALENDAR_SELF_EMAIL`, and (if different) `POCUTER_HOST`.
 
-> On first BLE connection, macOS may prompt to allow Bluetooth access for Terminal / Python.
+> On first BLE connection, macOS may prompt for Bluetooth permission. If the dashboard shows `Offline — No route to host` while on Wi-Fi, allow `uv`/`python` under **System Settings → Privacy & Security → Local Network**.
 
 ## Device Controls
 

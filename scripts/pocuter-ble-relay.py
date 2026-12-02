@@ -25,7 +25,21 @@ STATUS_CHAR_UUID = "706f6375-7465-7200-0001-000000000003"
 SOCK_PATH = "/tmp/pocuter-ble.sock"
 CAL_LATEST = pathlib.Path("/tmp/pocuter_cal_latest")
 CAL_SCRIPT = pathlib.Path(__file__).resolve().parent / "pocuter-calendar.py"
-WIFI_HOST = os.environ.get("POCUTER_HOST", "http://192.168.188.154")
+ENV_FILE = pathlib.Path(__file__).resolve().parent.parent / ".env.local"
+
+
+def _load_env_host() -> str:
+    if os.environ.get("POCUTER_HOST"):
+        return os.environ["POCUTER_HOST"]
+    if ENV_FILE.exists():
+        for line in ENV_FILE.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("POCUTER_HOST="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return "http://192.168.188.154"
+
+
+WIFI_HOST = _load_env_host()
 DASH_PORT = int(os.environ.get("POCUTER_DASH_PORT") or os.environ.get("PORT", "8154"))
 
 IDLE_DISCONNECT_SECS = 900
@@ -121,7 +135,9 @@ async function refresh() {
     setBtn('b-analog', d.analog);
     setBtn('b-rot', d.rot);
     setBtn('b-wifi', d.wifi > 0, 'Wi-Fi ON', 'BLE Only');
-    document.getElementById('note').textContent = 'Updated ' + new Date().toLocaleTimeString();
+    document.getElementById('note').textContent = (d.transport === 'offline' && d.err)
+      ? ('Offline — ' + d.err)
+      : ('Updated ' + new Date().toLocaleTimeString());
   } catch (e) {
     document.getElementById('mode').textContent = 'Relay error';
   }
@@ -138,6 +154,9 @@ setInterval(refresh, 3000);
 """
 
 
+_LAST_WIFI_ERR = ""
+
+
 def wifi_post(path: str, val: str = "", timeout: float = 2.0) -> bool:
     url = f"{WIFI_HOST}{path}"
     if val:
@@ -147,19 +166,79 @@ def wifi_post(path: str, val: str = "", timeout: float = 2.0) -> bool:
         with urllib.request.urlopen(req, timeout=timeout):
             return True
     except Exception:
+        pass
+    try:
+        r = subprocess.run(
+            ["/usr/bin/curl", "-sf", "--max-time", str(timeout), "-X", "POST", "-H", "Content-Length: 0", url],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return r.returncode == 0
+    except Exception:
         return False
 
 
+def _parse_events(raw: bytes) -> dict | None:
+    states = {}
+    for line in raw.decode("utf-8", errors="ignore").splitlines():
+        if line.startswith("data: {"):
+            try:
+                ev = json.loads(line[6:])
+            except Exception:
+                continue
+            eid = ev.get("id")
+            if eid:
+                states[eid] = ev.get("value")
+    if not states:
+        return None
+    return {
+        "transport": "wifi",
+        "bat": round(float(states.get("sensor/Battery Level", -1))),
+        "temp": round(float(states.get("sensor/Chip Temperature", 0)), 1),
+        "rssi": round(float(states.get("sensor/WiFi Signal", 0))),
+        "disp": 1 if states.get("switch/Display Power") else 0,
+        "eco": 1 if states.get("switch/Eco Mode") else 0,
+        "rot": 1 if states.get("switch/Rotate 180") else 0,
+        "analog": 1 if states.get("switch/Analog Watch") else 0,
+        "wifi": 2,
+        "mt": str(states.get("text/Next Meeting Time", "") or ""),
+        "m": str(states.get("text/Next Meeting", "") or ""),
+    }
+
+
+def _fetch_events_curl() -> bytes | None:
+    p = subprocess.Popen(
+        ["/usr/bin/curl", "-sN", "--connect-timeout", "2", "--max-time", "3", f"{WIFI_HOST}/events"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    buf = bytearray()
+    try:
+        if p.stdout is not None:
+            for line in p.stdout:
+                buf.extend(line)
+                if b'"text/AGY Status"' in line:
+                    break
+    finally:
+        p.terminate()
+        try:
+            p.wait(timeout=0.5)
+        except Exception:
+            p.kill()
+    return bytes(buf) if buf else None
+
+
 def wifi_status_snapshot():
+    global _LAST_WIFI_ERR
     try:
         u = urllib.parse.urlparse(WIFI_HOST)
         host = u.hostname or "192.168.188.154"
         port = u.port or 80
         buf = bytearray()
-        with socket.create_connection((host, port), timeout=1.5) as s:
+        with socket.create_connection((host, port), timeout=2.0) as s:
             s.sendall(f"GET /events HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
-            s.settimeout(0.8)
-            deadline = time.monotonic() + 2.0
+            s.settimeout(1.0)
+            deadline = time.monotonic() + 2.5
             while time.monotonic() < deadline:
                 try:
                     chunk = s.recv(4096)
@@ -170,33 +249,23 @@ def wifi_status_snapshot():
                 buf.extend(chunk)
                 if b'"text/AGY Status"' in buf:
                     break
-        states = {}
-        for line in buf.decode("utf-8", errors="ignore").splitlines():
-            if line.startswith("data: {"):
-                try:
-                    ev = json.loads(line[6:])
-                except Exception:
-                    continue
-                eid = ev.get("id")
-                if eid:
-                    states[eid] = ev.get("value")
-        if not states:
-            return None
-        return {
-            "transport": "wifi",
-            "bat": round(float(states.get("sensor/Battery Level", -1))),
-            "temp": round(float(states.get("sensor/Chip Temperature", 0)), 1),
-            "rssi": round(float(states.get("sensor/WiFi Signal", 0))),
-            "disp": 1 if states.get("switch/Display Power") else 0,
-            "eco": 1 if states.get("switch/Eco Mode") else 0,
-            "rot": 1 if states.get("switch/Rotate 180") else 0,
-            "analog": 1 if states.get("switch/Analog Watch") else 0,
-            "wifi": 2,
-            "mt": str(states.get("text/Next Meeting Time", "") or ""),
-            "m": str(states.get("text/Next Meeting", "") or ""),
-        }
-    except Exception:
-        return None
+        parsed = _parse_events(bytes(buf))
+        if parsed is not None:
+            _LAST_WIFI_ERR = ""
+            return parsed
+    except Exception as e:
+        _LAST_WIFI_ERR = str(e)
+    try:
+        raw = _fetch_events_curl()
+        if raw:
+            parsed = _parse_events(raw)
+            if parsed is not None:
+                _LAST_WIFI_ERR = ""
+                return parsed
+    except Exception as e:
+        if not _LAST_WIFI_ERR:
+            _LAST_WIFI_ERR = str(e)
+    return None
 
 
 def wifi_dispatch(cmd: str) -> bool:
@@ -391,7 +460,7 @@ class BleRelay:
                 else:
                     st = await self.read_status()
                 if st is None:
-                    st = {"transport": "offline", "bat": -1, "temp": 0, "wifi": 0}
+                    st = {"transport": "offline", "bat": -1, "temp": 0, "wifi": 0, "err": _LAST_WIFI_ERR}
                 resp_body = json.dumps(st).encode("utf-8")
                 ctype = "application/json"
             elif method == "POST" and path == "/api/cmd":
