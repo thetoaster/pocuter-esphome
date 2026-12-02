@@ -22,6 +22,31 @@ done
 UV_BIN="$(command -v uv)"
 chmod +x "${REPO_DIR}/scripts/"*.sh "${REPO_DIR}/scripts/"*.py
 
+# Create local venv using Homebrew/system Python >= 3.11 so LaunchAgent runs python
+# directly (inherits Python's macOS Local Network permission instead of uv's).
+pick_python() {
+  for p in /opt/homebrew/bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+    [ -n "$p" ] && [ -x "$p" ] || continue
+    if "$p" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+      echo "$p"
+      return 0
+    fi
+  done
+  return 1
+}
+
+VENV_DIR="${REPO_DIR}/.venv"
+VENV_PY="${VENV_DIR}/bin/python"
+PY_BASE="$(pick_python || true)"
+if [ ! -x "$VENV_PY" ]; then
+  if [ -n "$PY_BASE" ]; then
+    "$UV_BIN" venv --quiet --python "$PY_BASE" "$VENV_DIR"
+  else
+    "$UV_BIN" venv --quiet --python 3.12 "$VENV_DIR"
+  fi
+fi
+"$UV_BIN" pip install --python "$VENV_PY" --quiet bleak icalendar recurring-ical-events
+
 # 1. Claude Code hooks + statusLine
 CLAUDE_DIR="${HOME}/.claude"
 CLAUDE_CFG="${CLAUDE_DIR}/settings.json"
@@ -64,8 +89,8 @@ echo "Updated ${AGY_CFG}"
 LC_CONF="${HOME}/workspace/localhost-control/servers.conf"
 if [ -f "$LC_CONF" ] && [ "$REPO_DIR" = "${HOME}/workspace/pocuter-esphome" ]; then
   if ! grep -q '| pocuter-esphome ' "$LC_CONF"; then
-    printf 'on  | %-27s | %-4s | %-76s | %s run --quiet --script scripts/pocuter-ble-relay.py\n' \
-      "pocuter-esphome" "8154" "http://localhost:8154" "$UV_BIN" >> "$LC_CONF"
+    printf 'on  | %-27s | %-4s | %-76s | .venv/bin/python scripts/pocuter-ble-relay.py\n' \
+      "pocuter-esphome" "8154" "http://localhost:8154" >> "$LC_CONF"
     echo "Added pocuter-esphome to ${LC_CONF}"
   else
     echo "Already registered in ${LC_CONF}"
@@ -86,10 +111,7 @@ else
   <string>ch.unicapps.pocuter-relay</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${UV_BIN}</string>
-    <string>run</string>
-    <string>--quiet</string>
-    <string>--script</string>
+    <string>${VENV_PY}</string>
     <string>${RELAY}</string>
   </array>
   <key>WorkingDirectory</key>

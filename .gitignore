@@ -2,6 +2,7 @@ secrets.yaml
 esp-pocuter.yaml
 .env.local
 .esphome/
+.venv/
 __pycache__/
 *.pyc
 .DS_Store

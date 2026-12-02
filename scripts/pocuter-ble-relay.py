@@ -470,7 +470,7 @@ class BleRelay:
                     await self.send_now(f"TIME:{int(time.time())}")
                     if CAL_SCRIPT.exists():
                         subprocess.Popen(
-                            [UV_BIN, "run", "--quiet", "--script", str(CAL_SCRIPT)],
+                            cal_cmd(),
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                         )
@@ -531,12 +531,20 @@ def find_uv() -> str:
 UV_BIN = find_uv()
 
 
+def cal_cmd() -> list[str]:
+    try:
+        import icalendar  # noqa: F401
+        return [sys.executable, str(CAL_SCRIPT)]
+    except Exception:
+        return [UV_BIN, "run", "--quiet", "--script", str(CAL_SCRIPT)]
+
+
 async def calendar_loop():
     while True:
         if CAL_SCRIPT.exists():
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    UV_BIN, "run", "--quiet", "--script", str(CAL_SCRIPT),
+                    *cal_cmd(),
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL,
                 )
