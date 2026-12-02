@@ -1,4 +1,5 @@
 secrets.yaml
+esp-pocuter.yaml
 .env.local
 .esphome/
 __pycache__/
