@@ -514,6 +514,7 @@ switch:
     id: needs_input
     name: "Needs Input"
     optimistic: true
+    restore_mode: DISABLED
     turn_on_action:
       - script.stop: show_usage_then_watch
       - switch.turn_on: oled_power
@@ -528,9 +529,9 @@ switch:
                   switch.is_on: agy_working
                 then:
                   - display.page.show: page_agy
-      - lambda: "id(oled_display).update();"
+      - lambda: "if (id(boot_done)) id(oled_display).update();"
     turn_off_action:
-      - lambda: "id(oled_display).update();"
+      - lambda: "if (id(boot_done)) id(oled_display).update();"
 
 number:
   - platform: template
