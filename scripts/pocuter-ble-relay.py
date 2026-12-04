@@ -287,6 +287,10 @@ def wifi_dispatch(cmd: str) -> bool:
         return wifi_post("/switch/Display%20Power/turn_off")
     if cmd == "WIFI:0":
         return wifi_post("/button/BLE%20Only%20Mode/press")
+    if cmd == "INPUT:1":
+        return wifi_post("/switch/Needs%20Input/turn_on")
+    if cmd == "INPUT:0":
+        return wifi_post("/switch/Needs%20Input/turn_off")
     if cmd == "CLAUDE_OFF":
         return wifi_post("/switch/Claude%20Working/turn_off")
     if cmd == "AGY_OFF":

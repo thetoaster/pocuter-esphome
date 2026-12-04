@@ -143,6 +143,10 @@ esp32_ble_server:
                     id(enable_wifi_mode).execute();
                   } else if (cmd == "WIFI:0") {
                     id(enter_ble_mode).execute();
+                  } else if (cmd == "INPUT:1") {
+                    id(needs_input).turn_on();
+                  } else if (cmd == "INPUT:0") {
+                    id(needs_input).turn_off();
                   } else if (cmd == "USAGE_SHOW") {
                     id(show_usage_then_watch).execute();
                   }
@@ -308,6 +312,7 @@ interval:
             or:
               - switch.is_on: claude_working
               - switch.is_on: agy_working
+              - switch.is_on: needs_input
           then:
             - lambda: |-
                 id(claude_frame)++;
@@ -476,6 +481,7 @@ switch:
       - script.execute: claude_timeout
     turn_off_action:
       - script.stop: claude_timeout
+      - switch.turn_off: needs_input
       - if:
           condition:
             switch.is_on: agy_working
@@ -495,6 +501,7 @@ switch:
       - script.execute: agy_timeout
     turn_off_action:
       - script.stop: agy_timeout
+      - switch.turn_off: needs_input
       - if:
           condition:
             switch.is_on: claude_working
@@ -502,6 +509,28 @@ switch:
             - display.page.show: page_claude
           else:
             - script.execute: show_usage_then_watch
+
+  - platform: template
+    id: needs_input
+    name: "Needs Input"
+    optimistic: true
+    turn_on_action:
+      - script.stop: show_usage_then_watch
+      - switch.turn_on: oled_power
+      - if:
+          condition:
+            switch.is_on: claude_working
+          then:
+            - display.page.show: page_claude
+          else:
+            - if:
+                condition:
+                  switch.is_on: agy_working
+                then:
+                  - display.page.show: page_agy
+      - lambda: "id(oled_display).update();"
+    turn_off_action:
+      - lambda: "id(oled_display).update();"
 
 number:
   - platform: template
@@ -695,6 +724,10 @@ color:
     red: 100%
     green: 65%
     blue: 0%
+  - id: c_yellow
+    red: 100%
+    green: 92%
+    blue: 0%
   - id: c_claude
     red: 85%
     green: 47%
@@ -874,12 +907,31 @@ display:
           auto status = id(claude_status).state;
           if (status.empty()) status = "Working";
           const char *suffix = status.length() <= 13 ? dots[(f / 3) % 4] : "";
-          it.printf(48, 44, id(font_small), id(c_claude_hi), TextAlign::TOP_CENTER, "%s%s", status.c_str(), suffix);
+          bool attn = id(needs_input).state;
+          bool alt = ((f / 4) % 2) == 0;
+          auto col_a = alt ? id(c_yellow) : id(c_green);
+          auto col_b = alt ? id(c_green) : id(c_yellow);
+          it.printf(48, 44, id(font_small), attn ? col_a : id(c_claude_hi), TextAlign::TOP_CENTER, "%s%s", status.c_str(), suffix);
 
-          int bar_x = (f * 4) % 96;
-          it.filled_rectangle(bar_x, 62, 24, 2, id(c_claude));
-          if (bar_x + 24 > 96) {
-            it.filled_rectangle(0, 62, (bar_x + 24) - 96, 2, id(c_claude));
+          if (attn) {
+            it.rectangle(0, 0, 96, 64, col_a);
+            if ((f / 2) % 2 == 0) {
+              it.rectangle(1, 1, 94, 62, col_b);
+            }
+            it.filled_rectangle(0, 0, 10, 2, col_b);
+            it.filled_rectangle(0, 0, 2, 10, col_b);
+            it.filled_rectangle(86, 0, 10, 2, col_b);
+            it.filled_rectangle(94, 0, 2, 10, col_b);
+            it.filled_rectangle(0, 62, 10, 2, col_b);
+            it.filled_rectangle(0, 54, 2, 10, col_b);
+            it.filled_rectangle(86, 62, 10, 2, col_b);
+            it.filled_rectangle(94, 54, 2, 10, col_b);
+          } else {
+            int bar_x = (f * 4) % 96;
+            it.filled_rectangle(bar_x, 62, 24, 2, id(c_claude));
+            if (bar_x + 24 > 96) {
+              it.filled_rectangle(0, 62, (bar_x + 24) - 96, 2, id(c_claude));
+            }
           }
 
       - id: page_agy
@@ -913,12 +965,31 @@ display:
           auto status = id(agy_status).state;
           if (status.empty()) status = "AGY";
           const char *suffix = status.length() <= 13 ? dots[(f / 3) % 4] : "";
-          it.printf(48, 44, id(font_small), id(c_cyan), TextAlign::TOP_CENTER, "%s%s", status.c_str(), suffix);
+          bool attn = id(needs_input).state;
+          bool alt = ((f / 4) % 2) == 0;
+          auto col_a = alt ? id(c_yellow) : id(c_green);
+          auto col_b = alt ? id(c_green) : id(c_yellow);
+          it.printf(48, 44, id(font_small), attn ? col_a : id(c_cyan), TextAlign::TOP_CENTER, "%s%s", status.c_str(), suffix);
 
-          int bar_x = (f * 4) % 96;
-          it.filled_rectangle(bar_x, 62, 24, 2, id(c_agy_blue));
-          if (bar_x + 24 > 96) {
-            it.filled_rectangle(0, 62, (bar_x + 24) - 96, 2, id(c_agy_purple));
+          if (attn) {
+            it.rectangle(0, 0, 96, 64, col_a);
+            if ((f / 2) % 2 == 0) {
+              it.rectangle(1, 1, 94, 62, col_b);
+            }
+            it.filled_rectangle(0, 0, 10, 2, col_b);
+            it.filled_rectangle(0, 0, 2, 10, col_b);
+            it.filled_rectangle(86, 0, 10, 2, col_b);
+            it.filled_rectangle(94, 0, 2, 10, col_b);
+            it.filled_rectangle(0, 62, 10, 2, col_b);
+            it.filled_rectangle(0, 54, 2, 10, col_b);
+            it.filled_rectangle(86, 62, 10, 2, col_b);
+            it.filled_rectangle(94, 54, 2, 10, col_b);
+          } else {
+            int bar_x = (f * 4) % 96;
+            it.filled_rectangle(bar_x, 62, 24, 2, id(c_agy_blue));
+            if (bar_x + 24 > 96) {
+              it.filled_rectangle(0, 62, (bar_x + 24) - 96, 2, id(c_agy_purple));
+            }
           }
 
       - id: page_usage

@@ -27,8 +27,24 @@ post_or_ble_bg() {
   local path="$1"
   local val="$2"
   local ble_cmd="$3"
+  local input_state="${4:-}"
   (
-    post_sync "$path" "$val" || send_ble "$ble_cmd"
+    local ok=1
+    post_sync "$path" "$val" || ok=0
+    if [ "$ok" -eq 1 ]; then
+      if [ "$input_state" = "on" ]; then
+        post_sync "/switch/Needs%20Input/turn_on" "" || true
+      elif [ "$input_state" = "off" ]; then
+        post_sync "/switch/Needs%20Input/turn_off" "" || true
+      fi
+    else
+      send_ble "$ble_cmd" || true
+      if [ "$input_state" = "on" ]; then
+        send_ble "INPUT:1" || true
+      elif [ "$input_state" = "off" ]; then
+        send_ble "INPUT:0" || true
+      fi
+    fi
   ) </dev/null >/dev/null 2>&1 &
 }
 
@@ -65,14 +81,25 @@ case "$CMD" in
   agy-pre)
     INV=$(printf '%s' "$INPUT" | jq -r '.invocationNum // 1' 2>/dev/null || echo "1")
     if [ "$INV" = "1" ]; then
-      post_or_ble_bg "/text/AGY%20Status/set" "Analyzing" "AGY:Analyzing"
+      post_or_ble_bg "/text/AGY%20Status/set" "Analyzing" "AGY:Analyzing" "off"
     else
-      post_or_ble_bg "/switch/AGY%20Working/turn_on" "" "AGY:Working"
+      post_or_ble_bg "/switch/AGY%20Working/turn_on" "" "AGY:Working" "off"
     fi
     printf '{}'
     ;;
 
+  agy-input)
+    post_or_ble_bg "/text/AGY%20Status/set" "Input needed" "AGY:Input needed" "on"
+    printf '{"decision":"allow"}'
+    ;;
+
   agy-tool)
+    REQ_FB=$(printf '%s' "$INPUT" | jq -r '.toolCall.args.ArtifactMetadata.RequestFeedback // false' 2>/dev/null || echo "false")
+    if [ "$REQ_FB" = "true" ]; then
+      post_or_ble_bg "/text/AGY%20Status/set" "Review plan" "AGY:Review plan" "on"
+      printf '{}'
+      exit 0
+    fi
     MSG=$(printf '%s' "$INPUT" | jq -r '
       .toolCall as $t |
       ($t.name // "Working") as $n |
@@ -93,7 +120,7 @@ case "$CMD" in
     ' 2>/dev/null || echo "Working")
     MSG="$(short_msg "$MSG")"
     [ -z "$MSG" ] && MSG="Working"
-    post_or_ble_bg "/text/AGY%20Status/set" "$MSG" "AGY:${MSG}"
+    post_or_ble_bg "/text/AGY%20Status/set" "$MSG" "AGY:${MSG}" "off"
     printf '{}'
     ;;
 
@@ -144,10 +171,18 @@ case "$CMD" in
     ;;
 
   claude-prompt)
-    post_or_ble_bg "/text/Claude%20Status/set" "Analyzing" "CLAUDE:Analyzing"
+    post_or_ble_bg "/text/Claude%20Status/set" "Analyzing" "CLAUDE:Analyzing" "off"
     ;;
 
   claude-tool)
+    TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null || echo "")
+    if [ "$TOOL_NAME" = "AskUserQuestion" ]; then
+      post_or_ble_bg "/text/Claude%20Status/set" "Input needed" "CLAUDE:Input needed" "on"
+      exit 0
+    elif [ "$TOOL_NAME" = "ExitPlanMode" ]; then
+      post_or_ble_bg "/text/Claude%20Status/set" "Approve plan" "CLAUDE:Approve plan" "on"
+      exit 0
+    fi
     MSG=$(printf '%s' "$INPUT" | jq -r '
       (.tool_name // "Working") as $n |
       (.tool_input // {}) as $i |
@@ -165,14 +200,24 @@ case "$CMD" in
     ' 2>/dev/null || echo "Working")
     MSG="$(short_msg "$MSG")"
     [ -z "$MSG" ] && MSG="Working"
-    post_or_ble_bg "/text/Claude%20Status/set" "$MSG" "CLAUDE:${MSG}"
+    post_or_ble_bg "/text/Claude%20Status/set" "$MSG" "CLAUDE:${MSG}" "off"
+    ;;
+
+  claude-permission)
+    TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null || echo "")
+    if [ -n "$TOOL_NAME" ]; then
+      MSG="$(short_msg "Allow ${TOOL_NAME}")"
+    else
+      MSG="Input needed"
+    fi
+    post_or_ble_bg "/text/Claude%20Status/set" "$MSG" "CLAUDE:${MSG}" "on"
     ;;
 
   claude-notify)
     MSG=$(printf '%s' "$INPUT" | jq -r '.message // .title // "Input needed"' 2>/dev/null || echo "Input needed")
     MSG="$(short_msg "$MSG")"
     [ -z "$MSG" ] && MSG="Input needed"
-    post_or_ble_bg "/text/Claude%20Status/set" "$MSG" "CLAUDE:${MSG}"
+    post_or_ble_bg "/text/Claude%20Status/set" "$MSG" "CLAUDE:${MSG}" "on"
     ;;
 
   claude-stop)

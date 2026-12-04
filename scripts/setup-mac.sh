@@ -60,11 +60,12 @@ jq --arg notify "$NOTIFY" '
     command: ($notify + " claude-statusline")
   }
   | .hooks = ((.hooks // {}) * {
-      UserPromptSubmit: [{ hooks: [{ type: "command", command: ($notify + " claude-prompt") }] }],
-      PreToolUse:       [{ hooks: [{ type: "command", command: ($notify + " claude-tool") }] }],
-      Notification:     [{ hooks: [{ type: "command", command: ($notify + " claude-notify") }] }],
-      Stop:             [{ hooks: [{ type: "command", command: ($notify + " claude-stop") }] }],
-      SessionEnd:       [{ hooks: [{ type: "command", command: ($notify + " claude-stop") }] }]
+      UserPromptSubmit:  [{ hooks: [{ type: "command", command: ($notify + " claude-prompt") }] }],
+      PreToolUse:        [{ hooks: [{ type: "command", command: ($notify + " claude-tool") }] }],
+      PermissionRequest: [{ hooks: [{ type: "command", command: ($notify + " claude-permission") }] }],
+      Notification:      [{ hooks: [{ type: "command", command: ($notify + " claude-notify") }] }],
+      Stop:              [{ hooks: [{ type: "command", command: ($notify + " claude-stop") }] }],
+      SessionEnd:        [{ hooks: [{ type: "command", command: ($notify + " claude-stop") }] }]
     })
 ' "$CLAUDE_CFG" > "$TMP" && mv "$TMP" "$CLAUDE_CFG"
 echo "Updated ${CLAUDE_CFG}"
@@ -79,6 +80,7 @@ TMP="$(mktemp)"
 jq --arg notify "$NOTIFY" '
   .["pocuter-display"] = {
     PreInvocation: [{ type: "command", timeout: 3, command: ($notify + " agy-pre") }],
+    PreToolUse:    [{ matcher: "ask_question", hooks: [{ type: "command", timeout: 3, command: ($notify + " agy-input") }] }],
     PostToolUse:   [{ matcher: "*", hooks: [{ type: "command", timeout: 3, command: ($notify + " agy-tool") }] }],
     Stop:          [{ type: "command", timeout: 3, command: ($notify + " agy-stop") }]
   }
